@@ -1,0 +1,100 @@
+name: Medusa build
+
+# The browsers Medusa launches, built from this branch: upstream's release
+# build, with browser/patches/zzz-canvas-noise-seed.patch. A tag such as
+# v159.0-medusa.1 builds every target Medusa runs on and publishes them as a
+# prerelease of that tag. No tests, packages or registries.
+
+on:
+  push:
+    tags: ["v*-medusa.*"]
+
+permissions: {}
+
+concurrency:
+  group: medusa-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  ubo:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      pin: ${{ steps.resolve.outputs.pin }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: resolve
+        run: python3 browser/scripts/fetch-ubo.py resolve
+
+  build:
+    needs: ubo
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      BUILD_TARGET: ${{ matrix.target }},${{ matrix.arch }}
+      CAMOUCAT_UBO: ${{ needs.ubo.outputs.pin }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos, arch: arm64 }
+          - { target: macos, arch: x86_64 }
+          - { target: windows, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Name this release
+        run: python3 -m ci.release set-build --tag "$GITHUB_REF_NAME"
+
+      - uses: ./.github/actions/build-host
+        with:
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Fetch the font bundle
+        working-directory: browser
+        run: make fonts-extract
+
+      - name: Prepare the source tree
+        run: python3 -m ci.run_prepare
+
+      - name: Build
+        env:
+          CARGO_BUILD_JOBS: "1"
+        run: python3 -m ci.run_build --target ${{ matrix.target }} --arch ${{ matrix.arch }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: CamoucatBuilds-${{ matrix.target }}-${{ matrix.arch }}
+          path: browser/dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the builds
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: CamoucatBuilds-*
+          path: artifacts
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --prerelease --latest=false --title "$GITHUB_REF_NAME" \
+            --notes "Camoucat built with the canvas:noiseSeed patch." \
+            $(find artifacts -type f -name '*.zip')

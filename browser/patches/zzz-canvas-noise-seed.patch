@@ -1,0 +1,172 @@
+diff --git a/dom/canvas/CanvasRenderingContext2D.cpp b/dom/canvas/CanvasRenderingContext2D.cpp
+index 2f28cb5..d9ac46c 100644
+--- a/dom/canvas/CanvasRenderingContext2D.cpp
++++ b/dom/canvas/CanvasRenderingContext2D.cpp
+@@ -6887,7 +6887,8 @@ nsresult CanvasRenderingContext2D::GetImageDataArray(
+       nsRFPService::RandomizePixels(GetCookieJarSettings(), PrincipalOrNull(),
+                                     rawData.mData, size.width, size.height,
+                                     size.height * size.width * 4,
+-                                    SurfaceFormat::A8R8G8B8_UINT32);
++                                    SurfaceFormat::A8R8G8B8_UINT32,
++                                    rawData.mStride);
+     }
+ 
+     JS::AutoCheckCannotGC nogc;
+diff --git a/dom/canvas/CanvasUtils.cpp b/dom/canvas/CanvasUtils.cpp
+index 17bfd46..21cc51f 100644
+--- a/dom/canvas/CanvasUtils.cpp
++++ b/dom/canvas/CanvasUtils.cpp
+@@ -38,6 +38,7 @@
+ #include "nsPrintfCString.h"
+ #include "nsTArray.h"
+ #include "nsUnicharUtils.h"
++#include "CanvasNoise.hpp"
+ 
+ #define TOPIC_CANVAS_PERMISSIONS_PROMPT "canvas-permissions-prompt"
+ #define TOPIC_CANVAS_PERMISSIONS_PROMPT_HIDE_DOORHANGER \
+@@ -382,6 +383,12 @@ ImageExtraction ImageExtractionResult(dom::HTMLCanvasElement* aCanvasElement,
+     return ImageExtraction::Placeholder;
+   }
+ 
++  // Camoucat: an identity with a canvas seed reads back with its noise
++  // (CanvasNoise.hpp), whatever the site's permission.
++  if (CanvasNoise::Seed()) {
++    return ImageExtraction::Randomize;
++  }
++
+   if (ownerDoc->ShouldResistFingerprinting(
+           RFPTarget::EfficientCanvasRandomization) &&
+       GetCanvasExtractDataPermission(aPrincipal) !=
+@@ -546,6 +553,12 @@ ImageExtraction ImageExtractionResult(dom::OffscreenCanvas* aOffscreenCanvas,
+     return ImageExtraction::Placeholder;
+   }
+ 
++  // Camoucat: an identity with a canvas seed reads back with its noise
++  // (CanvasNoise.hpp), whatever the site's permission.
++  if (CanvasNoise::Seed()) {
++    return ImageExtraction::Randomize;
++  }
++
+   if (GetCanvasExtractDataPermission(aPrincipal) ==
+       nsIPermissionManager::ALLOW_ACTION) {
+     return ImageExtraction::Unrestricted;
+diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
+index ab5d73e..e389020 100644
+--- a/dom/canvas/ClientWebGLContext.cpp
++++ b/dom/canvas/ClientWebGLContext.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "ClientWebGLContext.h"
+ #include "MaskConfig.hpp"
++#include "CanvasNoise.hpp"
+ #include "WebGLParamsManager.h"
+ #include "mozilla/dom/WorkerPrivate.h"
+ #include "nsPIDOMWindow.h"
+@@ -3964,7 +3965,9 @@ void ClientWebGLContext::GetBufferSubData(GLenum target, GLintptr srcByteOffset,
+       if (extraction == CanvasUtils::ImageExtraction::Placeholder) {
+         dom::GeneratePlaceholderCanvasData(destView->size_bytes(),
+                                            destView->Elements());
+-      } else if (extraction == CanvasUtils::ImageExtraction::Randomize) {
++      } else if (extraction == CanvasUtils::ImageExtraction::Randomize &&
++                 !CanvasNoise::Seed()) {
++        // (Camoucat: an identity's noise has no place in a buffer's bytes.)
+         // We have no idea what's in the buffer. So, we randomize it as if each
+         // elemSize bytes is a single element.
+         uint8_t elementsPerGroup = 1,
+@@ -5732,7 +5735,47 @@ void ClientWebGLContext::ReadPixels(GLint x, GLint y, GLsizei width,
+       } else {
+         RecordCanvasUsage(CanvasExtractionAPI::ReadPixels,
+                           CSSIntSize(width, height));
+-        if (extraction == CanvasUtils::ImageExtraction::Randomize) {
++        if (extraction == CanvasUtils::ImageExtraction::Randomize &&
++            CanvasNoise::Seed()) {
++          // Camoucat: the identity's noise where the canvas's exports have
++          // it (CanvasNoise.hpp), for RGBA bytes laid out plainly; other
++          // reads come back as drawn. A pixel's noise depends on its
++          // neighbours, so one more pixel around is read.
++          const auto& pack = desc.packState;
++          if (format != LOCAL_GL_RGBA || type != LOCAL_GL_UNSIGNED_BYTE ||
++              pack.rowLength || pack.skipPixels || pack.skipRows) {
++            return;
++          }
++          // Rows count from the bottom of the drawing buffer; a bound
++          // framebuffer's size is not known here.
++          const bool own = !state.mBoundReadFb;
++          const auto buffer =
++              own ? const_cast<ClientWebGLContext*>(this)->DrawingBufferSize()
++                  : uvec2{};
++          const int32_t ax = std::max(0, x - 1), ay = std::max(0, y - 1);
++          int32_t ar = x + width + 1, at = y + height + 1;
++          if (own) {
++            ar = std::min(ar, static_cast<int32_t>(buffer.x));
++            at = std::min(at, static_cast<int32_t>(buffer.y));
++          }
++          if (ar <= ax || at <= ay) {
++            return;
++          }
++          const int32_t aw = ar - ax, ah = at - ay;
++          std::vector<uint8_t> around(static_cast<size_t>(aw) * ah * 4);
++          const auto block = webgl::ReadPixelsDesc{
++              {ax, ay}, *uvec2::From(aw, ah), {format, type}, {}};
++          if (!DoReadPixels(block, Span{around})) {
++            return;
++          }
++          const size_t align = std::max(1u, pack.alignmentInTypeElems);
++          const size_t stride =
++              (static_cast<size_t>(width) * 4 + align - 1) / align * align;
++          CanvasNoise::Apply(*CanvasNoise::Seed(), around.data(), ax, ay, aw,
++                             ah, static_cast<size_t>(aw) * 4, range->data(),
++                             stride, x, y, width, height, CanvasNoise::kRGBA,
++                             own ? static_cast<int32_t>(buffer.y) : 0);
++        } else if (extraction == CanvasUtils::ImageExtraction::Randomize) {
+           const auto pii = webgl::PackingInfoInfo::For(desc.pi);
+           // DoReadPixels() requres pii to be Some().
+           MOZ_ASSERT(pii.isSome());
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.cpp b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+index 93c024b..945eb4e 100644
+--- a/toolkit/components/resistfingerprinting/nsRFPService.cpp
++++ b/toolkit/components/resistfingerprinting/nsRFPService.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "MainThreadUtils.h"
+ #include "MaskConfig.hpp"
++#include "CanvasNoise.hpp"
+ #include "ScopedNSSTypes.h"
+ 
+ #include "mozilla/AntiTrackingUtils.h"
+@@ -1844,7 +1845,20 @@ nsresult nsRFPService::RandomizePixels(nsICookieJarSettings* aCookieJarSettings,
+                                        nsIPrincipal* aPrincipal, uint8_t* aData,
+                                        uint32_t aWidth, uint32_t aHeight,
+                                        uint32_t aSize,
+-                                       gfx::SurfaceFormat aSurfaceFormat) {
++                                       gfx::SurfaceFormat aSurfaceFormat,
++                                       uint32_t aStride) {
++  if (const auto seed = CanvasNoise::Seed()) {
++    // The identity's noise in place of the session's. A8R8G8B8_UINT32, what
++    // every caller passes, is B8G8R8A8 on little-endian builds.
++    if (aSurfaceFormat != gfx::SurfaceFormat::B8G8R8A8) {
++      return NS_ERROR_INVALID_ARG;
++    }
++    CanvasNoise::ApplyInPlace(*seed, aData, aWidth, aHeight,
++                              aStride ? aStride : aWidth * 4,
++                              CanvasNoise::kBGRA);
++    return NS_OK;
++  }
++
+   constexpr uint8_t bytesPerChannel = 1;
+   constexpr uint8_t bytesPerPixel = 4 * bytesPerChannel;
+ 
+diff --git a/toolkit/components/resistfingerprinting/nsRFPService.h b/toolkit/components/resistfingerprinting/nsRFPService.h
+index 923d9b5..abd70ff 100644
+--- a/toolkit/components/resistfingerprinting/nsRFPService.h
++++ b/toolkit/components/resistfingerprinting/nsRFPService.h
+@@ -534,7 +534,8 @@ class nsRFPService final : public nsIObserver, public nsIRFPService {
+                                   nsIPrincipal* aPrincipal, uint8_t* aData,
+                                   uint32_t aWidth, uint32_t aHeight,
+                                   uint32_t aSize,
+-                                  mozilla::gfx::SurfaceFormat aSurfaceFormat);
++                                  mozilla::gfx::SurfaceFormat aSurfaceFormat,
++                                  uint32_t aStride = 0);
+   // This function is used to randomize the elements in the given data
+   // according to the given parameters. For example, for an RGBA pixel, by group
+   // in this context, we refer to a single pixel and by element, we refer to

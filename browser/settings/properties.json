@@ -112,6 +112,7 @@
   { "property": "canvas:aaCapOffset", "type": "bool", "removed": "156.0.1-beta.32" },
   { "property": "canvas:aaOffset", "type": "int", "removed": "156.0.1-beta.32" },
   { "property": "canvas:seed", "type": "uint", "removed": "156.0.1-beta.32" },
+  { "property": "canvas:noiseSeed", "type": "uint" },
   { "property": "disableInstantAnimations", "type": "bool", "removed": "156.0.1-beta.32" },
   { "property": "document.body.clientHeight", "type": "uint", "removed": "156.0.1-beta.32" },
   { "property": "document.body.clientLeft", "type": "uint", "removed": "156.0.1-beta.32" },

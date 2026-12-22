@@ -57,6 +57,7 @@ be listed there.
 | `webrtc-ip-spoofing.patch` | `webrtc:ipv4`, `webrtc:ipv6`, `navigator.platform` |
 | `windows-keyboard.patch` | `input:windowsKeyboard` (launch-wide: the shortcut tables and GTK's key handling are process-level) |
 | `zz-stock-cost-parity.patch` | `navigator.hardwareConcurrency`, `navigator.maxTouchPoints`, `screen.*` (re-orders the getters above so stock's work runs first) |
+| `zzz-canvas-noise-seed.patch` | `canvas:noiseSeed` (`additions/camoucfg/CanvasNoise.hpp`: readback through Firefox's canvas randomization paths) |
 
 To regenerate the list: `grep -l 'MaskConfig::' patches/*.patch`.
 
@@ -79,6 +80,7 @@ already set up, and do not add the include or `LOCAL_INCLUDES` themselves:
 | `virtual-display-claimed-screen.patch` | `windows-keyboard.patch` for `/camoucfg` in `widget/gtk/moz.build` |
 | `windows-keyboard.patch` | `touchscreen-fingerprint-spoofing.patch` for `/camoucfg` in `dom/events/moz.build` |
 | `zz-stock-cost-parity.patch` | `cross-process-storage.patch` for `RoverfoxStorageManager::Generation()`; `screen-spoofing.patch` for `ScreenDimensionManager` in `dom/base/nsScreen.cpp` |
+| `zzz-canvas-noise-seed.patch` | `webgl-spoofing.patch` for `/camoucfg` in `dom/canvas/moz.build`; `zz-stock-cost-parity.patch` for `/camoucfg` in `toolkit/components/resistfingerprinting/moz.build` and the hunks' context |
 
 ## RoverfoxStorageManager
 
